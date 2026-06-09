@@ -17,6 +17,22 @@ class ExtractionOptions:
     max_dependency_files: int = 24
     include_symbols: bool = True
     include_graph: bool = True
+    include_repo_references: bool = True
+    max_scan_files: int = 5000
+    max_reference_files: int = 24
+    max_reference_blocks: int = 24
+    ignored_path_parts: tuple[str, ...] = (
+        ".git",
+        ".next",
+        ".nuxt",
+        ".venv",
+        "__pycache__",
+        "build",
+        "coverage",
+        "dist",
+        "node_modules",
+        "vendor",
+    )
     debug: bool = False
     debug_path: str | None = None
     debug_filename: str = "code-context-debug.json"
@@ -101,21 +117,26 @@ class FileContext:
     path: str
     language_hint: str
     changed_lines: tuple[int, ...] = ()
+    diff_excerpt: str | None = None
     prelude: str | None = None
     symbols: tuple[SymbolReference, ...] = ()
     primary_blocks: tuple[ContextBlock, ...] = ()
     related_blocks: tuple[ContextBlock, ...] = ()
     dependency_blocks: tuple[ContextBlock, ...] = ()
+    reference_blocks: tuple[ContextBlock, ...] = ()
     imports: tuple[str, ...] = ()
 
     def all_blocks(self) -> tuple[ContextBlock, ...]:
-        return self.primary_blocks + self.related_blocks + self.dependency_blocks
+        return self.primary_blocks + self.related_blocks + self.dependency_blocks + self.reference_blocks
 
     def to_prompt(self, options: LlmPackOptions | None = None) -> str:
         options = options or LlmPackOptions()
         parts = [f"## File: {self.path}", f"Language hint: {self.language_hint or 'unknown'}"]
         if self.changed_lines:
             parts.append("Changed lines: " + ", ".join(str(line) for line in self.changed_lines[:120]))
+        if self.diff_excerpt:
+            parts.append("### File patch")
+            parts.append(_fence(_maybe_compact(self.diff_excerpt, options.max_block_chars)))
         if self.imports:
             parts.append("Local imports: " + ", ".join(self.imports[:30]))
         if self.symbols:
@@ -127,6 +148,7 @@ class FileContext:
         _append_blocks(parts, "### Changed enclosing context", self.primary_blocks, options)
         _append_blocks(parts, "### Same-file related context", self.related_blocks, options)
         _append_blocks(parts, "### Dependency context", self.dependency_blocks, options)
+        _append_blocks(parts, "### Repository reference context", self.reference_blocks, options)
         return "\n\n".join(parts)
 
     def to_dict(self) -> dict:
@@ -134,11 +156,13 @@ class FileContext:
             "path": self.path,
             "language_hint": self.language_hint,
             "changed_lines": list(self.changed_lines),
+            "diff_excerpt": self.diff_excerpt,
             "prelude": self.prelude,
             "symbols": [symbol.to_dict() for symbol in self.symbols],
             "primary_blocks": [block.to_dict() for block in self.primary_blocks],
             "related_blocks": [block.to_dict() for block in self.related_blocks],
             "dependency_blocks": [block.to_dict() for block in self.dependency_blocks],
+            "reference_blocks": [block.to_dict() for block in self.reference_blocks],
             "imports": list(self.imports),
         }
 

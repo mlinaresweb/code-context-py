@@ -51,6 +51,8 @@ class CodeContextPyTests(unittest.TestCase):
                 options=ExtractionOptions(debug=True, debug_path=debug_path),
             )
             prompt = report.to_prompt()
+            self.assertIn("File patch", prompt)
+            self.assertIn("-  return value", prompt)
             self.assertIn("renderSeller", prompt)
             self.assertIn("src/helper.ts", prompt)
             self.assertIn("Context graph", prompt)
@@ -90,6 +92,27 @@ class CodeContextPyTests(unittest.TestCase):
         }
         report = build_context_from_diff(diff, CallbackFileProvider(files.get))
         self.assertIn("src/lib/names.ts", report.to_prompt())
+
+    def test_repository_wide_reference_search(self):
+        diff = """diff --git a/src/lib/sellers.ts b/src/lib/sellers.ts
+--- a/src/lib/sellers.ts
++++ b/src/lib/sellers.ts
+@@ -1,3 +1,3 @@
+ export function normalizeSellerTable() {
+-  return oldLayout()
++  return stableLayout()
+ }
+"""
+        files = {
+            "src/lib/sellers.ts": "export function normalizeSellerTable() {\n  return stableLayout()\n}\n",
+            "src/screens/mobile.ts": "import { normalizeSellerTable } from '../lib/sellers'\nexport const screen = normalizeSellerTable()\n",
+            "node_modules/pkg/index.js": "normalizeSellerTable()\n",
+        }
+        provider = CallbackFileProvider(files.get, file_lister=lambda: list(files))
+        report = build_context_from_diff(diff, provider)
+        prompt = report.to_prompt()
+        self.assertIn("src/screens/mobile.ts repository reference", prompt)
+        self.assertNotIn("node_modules/pkg/index.js repository reference", prompt)
 
     def test_llm_pack_is_explicitly_budgeted(self):
         diff = """diff --git a/src/a.py b/src/a.py

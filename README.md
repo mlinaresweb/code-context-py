@@ -8,8 +8,10 @@ It is intentionally independent from DriveBot Doc. DriveBot Doc can consume it, 
 
 - Changed files and changed line numbers from unified diffs.
 - Full enclosing blocks around changed lines.
+- Exact file patch excerpts, including removed lines.
 - Related blocks in the same file based on changed identifiers.
 - Local dependency context from relative imports/includes/templates.
+- Repository-wide references to changed symbols/tokens when the provider can list files.
 - A lightweight context graph with files, symbols and dependency edges.
 - Debug JSON explaining why each block was included.
 - Full prompt output by default, plus optional compact LLM packs.
@@ -46,6 +48,23 @@ full_prompt = report.to_prompt()
 small_prompt = report.to_llm_pack(max_chars=30000)
 report.write_debug("debug/context.json")
 ```
+
+## Testing From DriveBot Doc
+
+While developing inside DriveBot Doc, keep this package installed locally:
+
+```powershell
+pip install -e ./diff_context_kit
+```
+
+Enable app-level debug for commit flows:
+
+```powershell
+$env:CODE_CONTEXT_DEBUG_DIR=".debug/code-context"
+npm run dev:win
+```
+
+Then run a normal GitHub/commit flow in the chat. After selecting a commit, DriveBot Doc writes one JSON report per commit in `.debug/code-context/{sha}.json`.
 
 ## Local Git
 

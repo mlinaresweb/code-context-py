@@ -23,6 +23,7 @@ def build_context_from_diff(
     contexts: list[FileContext] = []
     edges: list[ContextEdge] = []
     warnings: list[str] = []
+    patch_excerpts = _patch_excerpts(diff_text)
 
     for changed_file in parse_unified_diff(diff_text)[: options.max_changed_files]:
         path = changed_file.path
@@ -57,16 +58,30 @@ def build_context_from_diff(
                 visited={path},
                 depth=options.dependency_depth,
             )
+        reference_blocks = []
+        if options.include_repo_references:
+            reference_blocks = _repository_reference_blocks(
+                path,
+                lines,
+                changed_lines,
+                provider,
+                adapters,
+                options,
+                edges,
+                excluded={path, *resolved_imports},
+            )
         contexts.append(
             FileContext(
                 path=path,
                 language_hint=language_hint(path),
                 changed_lines=changed_lines,
+                diff_excerpt=patch_excerpts.get(path),
                 prelude=_prelude(lines, options.prelude_lines),
                 symbols=symbols,
                 primary_blocks=tuple(primary),
                 related_blocks=tuple(related),
                 dependency_blocks=tuple(dependency_blocks),
+                reference_blocks=tuple(reference_blocks),
                 imports=tuple(resolved_imports),
             )
         )
@@ -97,6 +112,11 @@ def _merge_options(options: ExtractionOptions | None, **overrides) -> Extraction
         "max_dependency_files": base.max_dependency_files,
         "include_symbols": base.include_symbols,
         "include_graph": base.include_graph,
+        "include_repo_references": base.include_repo_references,
+        "max_scan_files": base.max_scan_files,
+        "max_reference_files": base.max_reference_files,
+        "max_reference_blocks": base.max_reference_blocks,
+        "ignored_path_parts": base.ignored_path_parts,
         "debug": base.debug,
         "debug_path": base.debug_path,
         "debug_filename": base.debug_filename,
@@ -105,6 +125,34 @@ def _merge_options(options: ExtractionOptions | None, **overrides) -> Extraction
         if value is not None:
             values[key] = value
     return ExtractionOptions(**values)
+
+
+def _patch_excerpts(diff_text: str) -> dict[str, str]:
+    excerpts: dict[str, str] = {}
+    current_path: str | None = None
+    current_lines: list[str] = []
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            if current_path and current_lines:
+                excerpts[current_path] = "\n".join(current_lines)
+            current_path = _path_from_diff_header(line)
+            current_lines = [line]
+            continue
+        if current_path:
+            current_lines.append(line)
+    if current_path and current_lines:
+        excerpts[current_path] = "\n".join(current_lines)
+    return excerpts
+
+
+def _path_from_diff_header(line: str) -> str | None:
+    parts = line.split()
+    if len(parts) < 4:
+        return None
+    value = parts[3].strip().strip('"')
+    if value.startswith("b/"):
+        return value[2:]
+    return value
 
 
 def _primary_blocks(path, lines, changed_lines, adapter, options) -> list[ContextBlock]:
@@ -179,6 +227,136 @@ def _dependency_blocks(
         if len(blocks) >= options.max_blocks_per_file:
             break
     return blocks[: options.max_blocks_per_file]
+
+
+def _repository_reference_blocks(
+    path,
+    lines,
+    changed_lines,
+    provider,
+    adapters,
+    options,
+    edges,
+    excluded,
+) -> list[ContextBlock]:
+    file_lister = getattr(provider, "list_files", None)
+    if not callable(file_lister):
+        return []
+    adapter = adapters.adapter_for(path, "\n".join(lines))
+    tokens = _reference_tokens(path, lines, changed_lines, adapter)
+    if not tokens:
+        return []
+    blocks: list[ContextBlock] = []
+    scanned = 0
+    referenced_files = 0
+    for candidate in file_lister():
+        if len(blocks) >= options.max_reference_blocks:
+            break
+        if scanned >= options.max_scan_files or referenced_files >= options.max_reference_files:
+            break
+        if candidate in excluded or not _is_candidate_source(candidate, options):
+            continue
+        scanned += 1
+        content = provider.get_file(candidate)
+        if content is None:
+            continue
+        candidate_lines = content.splitlines()
+        candidate_adapter = adapters.adapter_for(candidate, content)
+        ranges: list[tuple[int, int, float]] = []
+        for index, line in enumerate(candidate_lines, 1):
+            score = _token_score(line, tokens, candidate_adapter)
+            if score >= 1:
+                start, end = candidate_adapter.related_range(candidate_lines, index, options.max_related_lines)
+                ranges.append((start, end, float(score)))
+        if not ranges:
+            continue
+        referenced_files += 1
+        sorted_ranges = sorted(ranges, key=lambda item: item[2], reverse=True)
+        for start, end in _merge_ranges([(start, end) for start, end, _ in sorted_ranges])[:2]:
+            blocks.append(
+                ContextBlock(
+                    f"{candidate} repository reference",
+                    start,
+                    end,
+                    _slice_text(candidate_lines, start, end),
+                    "repository-wide-token-reference",
+                    2.5,
+                )
+            )
+            edges.append(ContextEdge(candidate, path, "references", "repository-wide token reference", 0.7))
+            if len(blocks) >= options.max_reference_blocks:
+                break
+    return blocks
+
+
+def _reference_tokens(path, lines, changed_lines, adapter) -> tuple[str, ...]:
+    changed = set(_changed_tokens(lines, changed_lines, adapter, limit=32))
+    nearby_symbols = {
+        symbol.name
+        for symbol in adapter.extract_symbols(path, lines)
+        if any(abs(symbol.line - line) <= 25 for line in changed_lines)
+    }
+    tokens = sorted((changed | nearby_symbols) - _COMMON_TOKENS, key=lambda item: (-len(item), item))
+    return tuple(token for token in tokens if len(token) >= 3)[:32]
+
+
+def _is_candidate_source(path: str, options: ExtractionOptions) -> bool:
+    normalized = path.replace("\\", "/")
+    parts = set(normalized.split("/"))
+    if any(part in parts for part in options.ignored_path_parts):
+        return False
+    lowered = normalized.lower()
+    blocked_suffixes = (
+        ".avif",
+        ".gif",
+        ".ico",
+        ".jpg",
+        ".jpeg",
+        ".lock",
+        ".map",
+        ".min.js",
+        ".pdf",
+        ".png",
+        ".svg",
+        ".webp",
+        ".zip",
+    )
+    if lowered.endswith(blocked_suffixes):
+        return False
+    source_suffixes = (
+        ".astro",
+        ".blade.php",
+        ".c",
+        ".cc",
+        ".cpp",
+        ".cs",
+        ".css",
+        ".go",
+        ".h",
+        ".hpp",
+        ".html",
+        ".java",
+        ".js",
+        ".jsx",
+        ".kt",
+        ".less",
+        ".mjs",
+        ".php",
+        ".py",
+        ".rb",
+        ".rs",
+        ".sass",
+        ".scss",
+        ".swift",
+        ".ts",
+        ".tsx",
+        ".twig",
+        ".vue",
+        ".xml",
+        ".yaml",
+        ".yml",
+    )
+    return lowered.endswith(source_suffixes)
 
 
 def _changed_tokens(lines, changed_lines, adapter, limit: int = 24) -> tuple[str, ...]:
