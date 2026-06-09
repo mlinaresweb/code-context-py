@@ -88,6 +88,48 @@ pack = build_context_from_github_commit(
 )
 ```
 
+## Private GitHub Repositories
+
+Private repositories work through the GitHub API as long as the token can read the repository contents.
+
+You can pass the token explicitly:
+
+```python
+from code_context_py import build_context_from_github_commit
+
+pack = build_context_from_github_commit(
+    "owner/private-repo",
+    "commit-sha",
+    token="github-token-with-repo-read-access",
+    max_chars=70000,
+)
+```
+
+Or set one of these environment variables:
+
+```bash
+export GITHUB_TOKEN="github-token-with-repo-read-access"
+# or
+export GH_TOKEN="github-token-with-repo-read-access"
+```
+
+Then call the API without passing `token`:
+
+```python
+pack = build_context_from_github_commit("owner/private-repo", "commit-sha", max_chars=70000)
+```
+
+The token needs permission to read repository metadata and contents. For classic personal access tokens, use `repo` for private repositories. For fine-grained tokens, grant read access to `Contents` and `Metadata` for the target repositories.
+
+You can check access first:
+
+```python
+from code_context_py import can_access_github_repository
+
+if not can_access_github_repository("owner/private-repo", token="github-token"):
+    raise RuntimeError("Token cannot read this repository")
+```
+
 ## GitHub Compare
 
 ```python

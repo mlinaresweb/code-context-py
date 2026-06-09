@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import subprocess
 import urllib.error
 import urllib.parse
@@ -89,18 +90,29 @@ class GitHubFileProvider:
     ):
         self.repository = repository
         self.ref = ref
-        self.token = token
+        self.token = token or os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
         self.api_base_url = api_base_url.rstrip("/")
+        self.last_error: str | None = None
+        self._tree_sha: str | None = None
 
     def get_file(self, path: str) -> str | None:
         safe_path = urllib.parse.quote(path, safe="/")
         safe_ref = urllib.parse.quote(self.ref)
+        raw_url = f"{self.api_base_url}/repos/{self.repository}/contents/{safe_path}?ref={safe_ref}"
+        raw_request = urllib.request.Request(raw_url, headers=self._headers(accept="application/vnd.github.raw"))
+        try:
+            with urllib.request.urlopen(raw_request, timeout=30) as response:
+                return response.read().decode("utf-8", errors="replace")
+        except (urllib.error.URLError, TimeoutError, UnicodeDecodeError) as error:
+            self.last_error = f"raw file fetch failed for {path}: {error}"
+
         url = f"{self.api_base_url}/repos/{self.repository}/contents/{safe_path}?ref={safe_ref}"
         request = urllib.request.Request(url, headers=self._headers())
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 data = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+            self.last_error = f"file fetch failed for {path}: {error}"
             return None
         if not isinstance(data, dict) or data.get("type") != "file":
             return None
@@ -113,12 +125,14 @@ class GitHubFileProvider:
         return content
 
     def list_files(self) -> list[str]:
-        url = f"{self.api_base_url}/repos/{self.repository}/git/trees/{urllib.parse.quote(self.ref)}?recursive=1"
+        tree_sha = self._resolve_tree_sha() or self.ref
+        url = f"{self.api_base_url}/repos/{self.repository}/git/trees/{urllib.parse.quote(tree_sha)}?recursive=1"
         request = urllib.request.Request(url, headers=self._headers())
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 data = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+            self.last_error = f"tree fetch failed for {self.ref}: {error}"
             return []
         tree = data.get("tree") if isinstance(data, dict) else None
         if not isinstance(tree, list):
@@ -129,9 +143,26 @@ class GitHubFileProvider:
             if isinstance(item, dict) and item.get("type") == "blob" and item.get("path")
         ]
 
-    def _headers(self) -> dict[str, str]:
+    def _resolve_tree_sha(self) -> str | None:
+        if self._tree_sha:
+            return self._tree_sha
+        url = f"{self.api_base_url}/repos/{self.repository}/commits/{urllib.parse.quote(self.ref)}"
+        request = urllib.request.Request(url, headers=self._headers())
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                data = json.loads(response.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+            self.last_error = f"commit metadata fetch failed for {self.ref}: {error}"
+            return None
+        commit = data.get("commit") if isinstance(data, dict) else None
+        tree = commit.get("tree") if isinstance(commit, dict) else None
+        sha = tree.get("sha") if isinstance(tree, dict) else None
+        self._tree_sha = str(sha) if sha else None
+        return self._tree_sha
+
+    def _headers(self, accept: str = "application/vnd.github+json") -> dict[str, str]:
         headers = {
-            "Accept": "application/vnd.github+json",
+            "Accept": accept,
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "code-context-py",
         }

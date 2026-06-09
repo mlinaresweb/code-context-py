@@ -7,5 +7,7 @@ code-context-debug/
 build/
 dist/
 *.egg-info/
+__pycache__/
+*.py[cod]
 pyproject.toml
 code_context_py.egg-info/*

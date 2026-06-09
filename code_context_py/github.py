@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -9,6 +10,26 @@ from code_context_py.models import ExtractionOptions
 from code_context_py.providers import GitHubFileProvider
 
 
+def github_token_from_env() -> str | None:
+    return os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
+
+
+def can_access_github_repository(
+    repository: str,
+    *,
+    token: str | None = None,
+    api_base_url: str = "https://api.github.com",
+) -> bool:
+    token = token or github_token_from_env()
+    url = f"{api_base_url.rstrip('/')}/repos/{repository}"
+    request = urllib.request.Request(url, headers=_headers("application/vnd.github+json", token))
+    try:
+        with urllib.request.urlopen(request, timeout=30):
+            return True
+    except (urllib.error.URLError, TimeoutError):
+        return False
+
+
 def fetch_github_commit_patch(
     repository: str,
     ref: str,
@@ -16,6 +37,7 @@ def fetch_github_commit_patch(
     token: str | None = None,
     api_base_url: str = "https://api.github.com",
 ) -> str | None:
+    token = token or github_token_from_env()
     url = f"{api_base_url.rstrip('/')}/repos/{repository}/commits/{urllib.parse.quote(ref)}"
     return _fetch_patch(url, token)
 
@@ -28,6 +50,7 @@ def fetch_github_compare_patch(
     token: str | None = None,
     api_base_url: str = "https://api.github.com",
 ) -> str | None:
+    token = token or github_token_from_env()
     safe_base = urllib.parse.quote(base, safe="")
     safe_head = urllib.parse.quote(head, safe="")
     url = f"{api_base_url.rstrip('/')}/repos/{repository}/compare/{safe_base}...{safe_head}"
@@ -46,6 +69,7 @@ def build_context_from_github_commit(
     debug: bool | None = None,
     debug_path: str | None = None,
 ) -> str | None:
+    token = token or github_token_from_env()
     patch = fetch_github_commit_patch(repository, ref, token=token, api_base_url=api_base_url)
     if patch is None:
         return None
@@ -69,6 +93,7 @@ def build_context_from_github_compare(
     debug: bool | None = None,
     debug_path: str | None = None,
 ) -> str | None:
+    token = token or github_token_from_env()
     patch = fetch_github_compare_patch(repository, base, head, token=token, api_base_url=api_base_url)
     if patch is None:
         return None
@@ -80,16 +105,21 @@ def build_context_from_github_compare(
 
 
 def _fetch_patch(url: str, token: str | None) -> str | None:
-    headers = {
-        "Accept": "application/vnd.github.v3.patch",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "code-context-py",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, headers=headers)
+    token = token or github_token_from_env()
+    request = urllib.request.Request(url, headers=_headers("application/vnd.github.v3.patch", token))
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             return response.read().decode("utf-8", errors="replace")
     except (urllib.error.URLError, TimeoutError):
         return None
+
+
+def _headers(accept: str, token: str | None) -> dict[str, str]:
+    headers = {
+        "Accept": accept,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "code-context-py",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers

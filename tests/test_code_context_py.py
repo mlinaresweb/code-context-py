@@ -1,9 +1,10 @@
 import unittest
 import json
+import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from code_context_py import CallbackFileProvider, ExtractionOptions, build_context_from_diff
+from code_context_py import CallbackFileProvider, ExtractionOptions, GitHubFileProvider, build_context_from_diff
 from code_context_py.unified_diff import parse_unified_diff
 
 
@@ -199,6 +200,44 @@ class CodeContextPyTests(unittest.TestCase):
         self.assertLessEqual(len(pack), 1100)
         self.assertIn("Code Context LLM Pack", pack)
         self.assertIn("Context Manifest", pack)
+
+    def test_github_provider_uses_token_and_commit_tree_sha(self):
+        calls = []
+
+        class Response:
+            def __init__(self, payload: str):
+                self.payload = payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return self.payload.encode("utf-8")
+
+        def fake_urlopen(request, timeout=30):
+            calls.append((request.full_url, dict(request.header_items())))
+            if "/commits/abc123" in request.full_url:
+                return Response('{"commit":{"tree":{"sha":"tree456"}}}')
+            if "/git/trees/tree456" in request.full_url:
+                return Response('{"tree":[{"path":"src/app.py","type":"blob"}]}')
+            if "/contents/src/app.py" in request.full_url:
+                return Response("print('ok')\n")
+            raise AssertionError(request.full_url)
+
+        original = urllib.request.urlopen
+        urllib.request.urlopen = fake_urlopen
+        try:
+            provider = GitHubFileProvider("owner/private", "abc123", token="secret-token")
+            self.assertEqual(provider.list_files(), ["src/app.py"])
+            self.assertEqual(provider.get_file("src/app.py"), "print('ok')\n")
+        finally:
+            urllib.request.urlopen = original
+
+        self.assertTrue(any("/git/trees/tree456" in url for url, _ in calls))
+        self.assertTrue(all(headers.get("Authorization") == "Bearer secret-token" for _, headers in calls))
 
 
 if __name__ == "__main__":
