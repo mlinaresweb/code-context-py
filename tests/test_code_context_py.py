@@ -1,0 +1,111 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from code_context_py import CallbackFileProvider, ExtractionOptions, build_context_from_diff
+from code_context_py.unified_diff import parse_unified_diff
+
+
+class CodeContextPyTests(unittest.TestCase):
+    def test_parse_unified_diff_changed_lines(self):
+        diff = """diff --git a/src/app.ts b/src/app.ts
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -2,3 +2,3 @@
+ const a = 1
+-const b = 2
++const b = 3
+ export { b }
+"""
+        files = parse_unified_diff(diff)
+        self.assertEqual(len(files), 1)
+        self.assertEqual(files[0].path, "src/app.ts")
+        self.assertEqual(files[0].hunks[0].changed_new_lines, (3,))
+
+    def test_extracts_changed_block_dependency_graph_and_debug(self):
+        diff = """diff --git a/src/app.ts b/src/app.ts
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -4,7 +4,7 @@
+ export function renderSeller() {
+   const value = 1
+-  return value
++  return value + helper()
+ }
+"""
+        files = {
+            "src/app.ts": (
+                'import { helper } from "./helper"\n\n'
+                "export function renderSeller() {\n"
+                "  const value = 1\n"
+                "  return value + helper()\n"
+                "}\n"
+            ),
+            "src/helper.ts": "export function helper() {\n  return 2\n}\n",
+        }
+        with TemporaryDirectory() as directory:
+            debug_path = str(Path(directory) / "context.json")
+            report = build_context_from_diff(
+                diff,
+                CallbackFileProvider(files.get),
+                options=ExtractionOptions(debug=True, debug_path=debug_path),
+            )
+            prompt = report.to_prompt()
+            self.assertIn("renderSeller", prompt)
+            self.assertIn("src/helper.ts", prompt)
+            self.assertIn("Context graph", prompt)
+            self.assertTrue(Path(debug_path).is_file())
+
+    def test_keeps_full_large_enclosing_block_by_default(self):
+        diff = """diff --git a/src/large.js b/src/large.js
+--- a/src/large.js
++++ b/src/large.js
+@@ -151,3 +151,3 @@
+   const before = true
+-  return oldFlow()
++  return newFlow()
+   const after = true
+"""
+        body = "\n".join(f"  const line{index} = {index}" for index in range(1, 300))
+        content = f"function hugeFlow() {{\n{body}\n  return newFlow()\n}}\n"
+        report = build_context_from_diff(diff, CallbackFileProvider({"src/large.js": content}.get))
+        prompt = report.to_prompt()
+        self.assertIn("function hugeFlow", prompt)
+        self.assertIn("const line1", prompt)
+        self.assertIn("const line299", prompt)
+
+    def test_alias_resolution_from_tsconfig(self):
+        diff = """diff --git a/src/app.ts b/src/app.ts
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -3,3 +3,3 @@
+ export const value =
+-  oldName()
++  newName()
+"""
+        files = {
+            "tsconfig.json": '{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["src/lib/*"]}}}',
+            "src/app.ts": 'import { newName } from "@lib/names"\nexport const value = newName()\n',
+            "src/lib/names.ts": "export function newName() {\n  return true\n}\n",
+        }
+        report = build_context_from_diff(diff, CallbackFileProvider(files.get))
+        self.assertIn("src/lib/names.ts", report.to_prompt())
+
+    def test_llm_pack_is_explicitly_budgeted(self):
+        diff = """diff --git a/src/a.py b/src/a.py
+--- a/src/a.py
++++ b/src/a.py
+@@ -20,3 +20,3 @@
+ value = 1
+-result = old_name()
++result = new_name()
+ done = True
+"""
+        content = "\n".join(f"line_{index} = {index}" for index in range(200))
+        report = build_context_from_diff(diff, CallbackFileProvider({"src/a.py": content}.get))
+        self.assertGreater(len(report.to_prompt()), 900)
+        self.assertLessEqual(len(report.to_llm_pack(max_chars=900, max_block_chars=300)), 980)
+
+
+if __name__ == "__main__":
+    unittest.main()

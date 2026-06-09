@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "code-context-py"
+version = "0.1.0"
+description = "Language-agnostic code context extraction from Git diffs for LLM agents."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "DriveMe Group" }]
+keywords = ["diff", "code-context", "llm", "github", "documentation"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+]
+
+[project.urls]
+Homepage = "https://github.com/drivemegroup/code-context-py"
+Repository = "https://github.com/drivemegroup/code-context-py"
+Issues = "https://github.com/drivemegroup/code-context-py/issues"
+
+[project.scripts]
+code-context-py = "code_context_py.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["code_context_py*"]
+
+[tool.setuptools.package-data]
+code_context_py = ["py.typed"]
