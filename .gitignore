@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.debug/
+code-context-debug/
+build/
+dist/
+*.egg-info/
+pyproject.toml
+code_context_py.egg-info/*

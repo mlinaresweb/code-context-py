@@ -30,7 +30,7 @@ pip install code-context-py
 For development from source:
 
 ```bash
-git clone https://github.com/drivemegroup/code-context-py.git
+git clone https://github.com/mlinaresweb/code-context-py.git
 cd code-context-py
 pip install -e .
 ```
