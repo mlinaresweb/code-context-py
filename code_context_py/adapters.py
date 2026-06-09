@@ -72,6 +72,7 @@ class GenericAdapter:
             if not _looks_like_import_line(stripped):
                 continue
             values.extend(_string_literals(stripped))
+            values.extend(_module_imports(stripped))
         return values
 
     def tokens(self, text: str) -> list[str]:
@@ -149,6 +150,25 @@ def _string_literals(line: str) -> list[str]:
         elif char in {"'", '"'}:
             quote = char
     return values
+
+
+def _module_imports(line: str) -> list[str]:
+    cleaned = line.replace(";", " ").replace(",", " ")
+    tokens = scan_tokens(cleaned)
+    if not tokens:
+        return []
+    lowered = [token.lower() for token in tokens]
+    values: list[str] = []
+    if lowered[0] == "from" and len(tokens) > 1:
+        values.append(tokens[1].replace("_", "/"))
+    if lowered[0] == "import" and len(tokens) > 1:
+        for token in tokens[1:]:
+            if token.lower() in {"as", "from", "type"}:
+                break
+            values.append(token.replace("_", "/"))
+    if lowered[0] == "use" and len(tokens) > 1:
+        values.append("/".join(tokens[1:]))
+    return values[:8]
 
 
 def _brace_density(lines: list[str]) -> float:

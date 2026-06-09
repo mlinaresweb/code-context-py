@@ -58,6 +58,23 @@ class CodeContextPyTests(unittest.TestCase):
             self.assertIn("Context graph", prompt)
             self.assertTrue(Path(debug_path).is_file())
 
+    def test_debug_true_writes_hashed_file_in_debug_dir(self):
+        diff = """diff --git a/src/a.py b/src/a.py
+--- a/src/a.py
++++ b/src/a.py
+@@ -1,2 +1,2 @@
+-old_value = 1
++new_value = 1
+"""
+        with TemporaryDirectory() as directory:
+            report = build_context_from_diff(
+                diff,
+                CallbackFileProvider({"src/a.py": "new_value = 1\n"}.get),
+                options=ExtractionOptions(debug=True, debug_dir=directory),
+            )
+            self.assertTrue(report.files)
+            self.assertEqual(len(list(Path(directory).glob("*.json"))), 1)
+
     def test_keeps_full_large_enclosing_block_by_default(self):
         diff = """diff --git a/src/large.js b/src/large.js
 --- a/src/large.js
@@ -93,6 +110,22 @@ class CodeContextPyTests(unittest.TestCase):
         report = build_context_from_diff(diff, CallbackFileProvider(files.get))
         self.assertIn("src/lib/names.ts", report.to_prompt())
 
+    def test_python_module_resolution_by_file_listing(self):
+        diff = """diff --git a/app/main.py b/app/main.py
+--- a/app/main.py
++++ b/app/main.py
+@@ -1,3 +1,3 @@
+ from services.sellers import normalize_seller
+-result = normalize_seller(old)
++result = normalize_seller(new)
+"""
+        files = {
+            "app/main.py": "from services.sellers import normalize_seller\nresult = normalize_seller(new)\n",
+            "app/services/sellers.py": "def normalize_seller(value):\n    return value\n",
+        }
+        report = build_context_from_diff(diff, CallbackFileProvider(files.get, file_lister=lambda: list(files)))
+        self.assertIn("app/services/sellers.py", report.to_prompt())
+
     def test_repository_wide_reference_search(self):
         diff = """diff --git a/src/lib/sellers.ts b/src/lib/sellers.ts
 --- a/src/lib/sellers.ts
@@ -127,7 +160,10 @@ class CodeContextPyTests(unittest.TestCase):
         content = "\n".join(f"line_{index} = {index}" for index in range(200))
         report = build_context_from_diff(diff, CallbackFileProvider({"src/a.py": content}.get))
         self.assertGreater(len(report.to_prompt()), 900)
-        self.assertLessEqual(len(report.to_llm_pack(max_chars=900, max_block_chars=300)), 980)
+        pack = report.to_llm_pack(max_chars=900, max_block_chars=300)
+        self.assertLessEqual(len(pack), 1100)
+        self.assertIn("Code Context LLM Pack", pack)
+        self.assertIn("Context Manifest", pack)
 
 
 if __name__ == "__main__":

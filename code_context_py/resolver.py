@@ -20,10 +20,12 @@ class ProjectResolver:
             if literal.startswith("."):
                 candidates.extend(_expand_path(str(base / literal)))
                 continue
+            candidates.extend(_expand_module_literal(literal))
             for alias, target in self.aliases.items():
                 if literal == alias or literal.startswith(alias.rstrip("*").rstrip("/") + "/"):
                     suffix = literal.removeprefix(alias.rstrip("*")).lstrip("/")
                     candidates.extend(_expand_path(str(PurePosixPath(target.rstrip("*")) / suffix)))
+        candidates.extend(_search_by_basename(candidates, self.provider))
         return _dedupe_existing(candidates, self.provider)
 
     def _load_project_aliases(self) -> None:
@@ -119,3 +121,36 @@ def _expand_path(path: str) -> list[str]:
         "/index.php",
     ]
     return [normalized + suffix for suffix in suffixes]
+
+
+def _expand_module_literal(literal: str) -> list[str]:
+    normalized = literal.replace("\\", "/").replace(".", "/").strip("/")
+    if not normalized:
+        return []
+    bases = [normalized]
+    if normalized.startswith("App/"):
+        bases.append("app/" + normalized[4:])
+        bases.append("src/" + normalized[4:])
+    candidates: list[str] = []
+    for base in bases:
+        candidates.extend(_expand_path(base))
+        candidates.extend(_expand_path("src/" + base))
+        candidates.extend(_expand_path("app/" + base))
+    return candidates
+
+
+def _search_by_basename(candidates: list[str], provider: FileProvider) -> list[str]:
+    file_lister = getattr(provider, "list_files", None)
+    if not callable(file_lister):
+        return []
+    wanted = {PurePosixPath(candidate).stem.lower() for candidate in candidates if PurePosixPath(candidate).stem}
+    if not wanted:
+        return []
+    matches: list[str] = []
+    for path in file_lister():
+        pure = PurePosixPath(path)
+        if pure.stem.lower() in wanted:
+            matches.append(str(pure))
+        if len(matches) >= 80:
+            break
+    return matches

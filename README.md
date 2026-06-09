@@ -46,7 +46,13 @@ report = build_context_from_diff(
 
 full_prompt = report.to_prompt()
 small_prompt = report.to_llm_pack(max_chars=30000)
-report.write_debug("debug/context.json")
+```
+
+With `debug=True`, the library creates `code-context-debug/{diff_hash}.json` automatically. You can customize it:
+
+```python
+ExtractionOptions(debug=True, debug_dir="debug/code-context")
+ExtractionOptions(debug=True, debug_path="debug/context.json")
 ```
 
 ## Testing From DriveBot Doc
@@ -57,14 +63,13 @@ While developing inside DriveBot Doc, keep this package installed locally:
 pip install -e ./diff_context_kit
 ```
 
-Enable app-level debug for commit flows:
+Enable library debug in code when you want it:
 
-```powershell
-$env:CODE_CONTEXT_DEBUG_DIR=".debug/code-context"
-npm run dev:win
+```python
+build_context_from_diff(diff_text, provider, options=ExtractionOptions(debug=True))
 ```
 
-Then run a normal GitHub/commit flow in the chat. After selecting a commit, DriveBot Doc writes one JSON report per commit in `.debug/code-context/{sha}.json`.
+The DriveBot Doc app uses `to_llm_pack(max_chars=70000, max_block_chars=14000)` for commit context, so the model receives a prioritized pack instead of the full debug report.
 
 ## Local Git
 

@@ -35,7 +35,8 @@ class ExtractionOptions:
     )
     debug: bool = False
     debug_path: str | None = None
-    debug_filename: str = "code-context-debug.json"
+    debug_dir: str = "code-context-debug"
+    debug_filename: str | None = None
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ class LlmPackOptions:
     max_chars: int | None = None
     max_block_chars: int | None = None
     include_debug_notes: bool = False
+    include_manifest: bool = True
 
 
 @dataclass(frozen=True)
@@ -177,7 +179,7 @@ class CodeContextReport:
         return self._render(LlmPackOptions())
 
     def to_llm_pack(self, max_chars: int | None = None, max_block_chars: int | None = None) -> str:
-        return self._render(LlmPackOptions(max_chars=max_chars, max_block_chars=max_block_chars))
+        return self._render_llm_pack(LlmPackOptions(max_chars=max_chars, max_block_chars=max_block_chars))
 
     def _render(self, options: LlmPackOptions) -> str:
         header = self._header_prompt()
@@ -200,6 +202,92 @@ class CodeContextReport:
         if truncated:
             text = text.rstrip() + "\n\n[context truncated by code-context-py budget]"
         return text
+
+    def _render_llm_pack(self, options: LlmPackOptions) -> str:
+        if options.max_chars is None:
+            return self._render(options)
+
+        parts: list[str] = []
+        omitted: list[str] = []
+        used = 0
+
+        def add(text: str, label: str, compact: bool = True) -> None:
+            nonlocal used
+            separator = "\n\n" if parts else ""
+            needed = len(separator) + len(text)
+            if used + needed <= options.max_chars:
+                parts.append(text)
+                used += needed
+                return
+            remaining = options.max_chars - used - len(separator) - 160
+            if compact and remaining > 800:
+                parts.append(_compact(text, remaining))
+                used = options.max_chars - 160
+            else:
+                omitted.append(label)
+
+        add(self._llm_header(), "report header", compact=False)
+        if options.include_manifest:
+            add(self._manifest_prompt(), "manifest", compact=True)
+
+        for label, text in self._priority_sections(options):
+            add(text, label, compact=True)
+
+        if omitted:
+            parts.append(
+                "## Omitted From LLM Pack\n"
+                + "\n".join(f"- {item}" for item in omitted[:80])
+                + "\n\nFull context is available in the debug JSON report when debug=True."
+            )
+        return "\n\n".join(parts)
+
+    def _llm_header(self) -> str:
+        return (
+            "# Code Context LLM Pack\n"
+            "Purpose: explain the code involved in a diff without dumping the whole repository.\n"
+            "Priority order: exact patch, changed enclosing blocks, dependencies, same-file context, repository references.\n"
+            "Use this as technical context; document the user-facing change, not this report structure."
+        )
+
+    def _manifest_prompt(self) -> str:
+        parts = ["## Context Manifest"]
+        parts.append(f"Changed files analyzed: {len(self.files)}")
+        parts.append(f"Graph edges: {len(self.edges)}")
+        if self.warnings:
+            parts.append("Warnings: " + "; ".join(self.warnings[:12]))
+        for file in self.files:
+            counts = (
+                f"primary={len(file.primary_blocks)}, related={len(file.related_blocks)}, "
+                f"dependencies={len(file.dependency_blocks)}, references={len(file.reference_blocks)}"
+            )
+            symbols = ", ".join(f"{item.kind}:{item.name}@{item.line}" for item in file.symbols[:16])
+            parts.append(f"- {file.path} [{file.language_hint or 'unknown'}] lines={list(file.changed_lines)} {counts}")
+            if symbols:
+                parts.append(f"  symbols: {symbols}")
+            if file.imports:
+                parts.append("  local imports: " + ", ".join(file.imports[:16]))
+        if self.edges:
+            parts.append("### Top graph edges")
+            for edge in sorted(self.edges, key=lambda item: item.score, reverse=True)[:40]:
+                parts.append(f"- {edge.kind}: {edge.source} -> {edge.target} ({edge.reason})")
+        return "\n".join(parts)
+
+    def _priority_sections(self, options: LlmPackOptions) -> list[tuple[str, str]]:
+        sections: list[tuple[float, str, str]] = []
+        for file in self.files:
+            if file.diff_excerpt:
+                sections.append((100.0, f"{file.path} patch", _section(f"## Exact Patch: {file.path}", file.diff_excerpt, options.max_block_chars)))
+            for block in file.primary_blocks:
+                sections.append((90.0 + block.score, f"{file.path} changed block", _block_section(file.path, "Changed Block", block, options)))
+            for block in file.dependency_blocks:
+                sections.append((70.0 + block.score, f"{file.path} dependency block", _block_section(file.path, "Dependency Block", block, options)))
+            for block in file.related_blocks:
+                sections.append((60.0 + block.score, f"{file.path} related block", _block_section(file.path, "Related Block", block, options)))
+            for block in file.reference_blocks:
+                sections.append((50.0 + block.score, f"{file.path} repository reference", _block_section(file.path, "Repository Reference", block, options)))
+            if file.prelude:
+                sections.append((30.0, f"{file.path} prelude", _section(f"## Prelude: {file.path}", file.prelude, options.max_block_chars)))
+        return [(label, text) for _, label, text in sorted(sections, key=lambda item: item[0], reverse=True)]
 
     def _header_prompt(self) -> str:
         parts = ["# Code Context Report"]
@@ -237,6 +325,18 @@ def _append_blocks(parts: list[str], title: str, blocks: tuple[ContextBlock, ...
         if options.include_debug_notes:
             parts.append(f"Reason: {block.reason}")
         parts.append(_fence(block.prompt_text(options.max_block_chars)))
+
+
+def _block_section(file_path: str, kind: str, block: ContextBlock, options: LlmPackOptions) -> str:
+    title = (
+        f"## {kind}: {file_path}\n"
+        f"Range: {block.start_line}-{block.end_line}. Reason: {block.reason}. Score: {block.score:.2f}."
+    )
+    return title + "\n\n" + _fence(block.prompt_text(options.max_block_chars))
+
+
+def _section(title: str, text: str, max_chars: int | None) -> str:
+    return title + "\n\n" + _fence(_maybe_compact(text, max_chars))
 
 
 def _fence(text: str) -> str:

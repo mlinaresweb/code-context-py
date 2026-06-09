@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+
 from code_context_py.adapters import AdapterRegistry, language_hint
 from code_context_py.models import CodeContextReport, ContextBlock, ContextEdge, ExtractionOptions, FileContext
 from code_context_py.providers import FileProvider
@@ -93,7 +96,7 @@ def build_context_from_diff(
                     edges.append(ContextEdge(path, f"{path}:{symbol.name}", "defines", "symbol inside changed block", 1.0))
 
     report = CodeContextReport(tuple(contexts), tuple(edges), tuple(warnings))
-    target = debug_path or options.debug_path or (options.debug_filename if options.debug else None)
+    target = _debug_target(diff_text, options, debug_path)
     if target:
         report.write_debug(target)
     return report
@@ -119,12 +122,28 @@ def _merge_options(options: ExtractionOptions | None, **overrides) -> Extraction
         "ignored_path_parts": base.ignored_path_parts,
         "debug": base.debug,
         "debug_path": base.debug_path,
+        "debug_dir": base.debug_dir,
         "debug_filename": base.debug_filename,
     }
     for key, value in overrides.items():
         if value is not None:
             values[key] = value
     return ExtractionOptions(**values)
+
+
+def _debug_target(diff_text: str, options: ExtractionOptions, debug_path: str | None) -> str | None:
+    if debug_path:
+        return debug_path
+    if options.debug_path:
+        return options.debug_path
+    if not options.debug:
+        return None
+    filename = options.debug_filename or f"{_diff_hash(diff_text)}.json"
+    return str(Path(options.debug_dir) / filename)
+
+
+def _diff_hash(diff_text: str) -> str:
+    return hashlib.sha256(diff_text.encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
 def _patch_excerpts(diff_text: str) -> dict[str, str]:
