@@ -30,7 +30,7 @@ class LanguageAdapter(Protocol):
 
 class AdapterRegistry:
     def __init__(self, adapters: list[LanguageAdapter] | None = None):
-        self.adapters = adapters or []
+        self.adapters = adapters or [WordPressAdapter()]
         self.generic = GenericAdapter()
 
     def register(self, adapter: LanguageAdapter) -> None:
@@ -77,6 +77,76 @@ class GenericAdapter:
 
     def tokens(self, text: str) -> list[str]:
         return scan_tokens(text)
+
+
+class WordPressAdapter(GenericAdapter):
+    name = "wordpress"
+
+    def supports(self, path: str, content: str) -> bool:
+        lowered_path = path.lower()
+        if not lowered_path.endswith((".php", ".css", ".js", ".scss", ".sass", ".less")):
+            return False
+        markers = (
+            "wp-content/",
+            "wp-includes/",
+            "wp-admin/",
+            "functions.php",
+            "template-parts/",
+            "woocommerce/",
+        )
+        content_markers = (
+            "add_action",
+            "add_filter",
+            "register_post_type",
+            "register_taxonomy",
+            "add_shortcode",
+            "wp_enqueue_script",
+            "wp_enqueue_style",
+            "get_template_part",
+            "locate_template",
+        )
+        lowered_content = content.lower()
+        return any(marker in lowered_path for marker in markers) or any(marker in lowered_content for marker in content_markers)
+
+    def extract_symbols(self, path: str, lines: list[str]) -> list[SymbolReference]:
+        symbols = super().extract_symbols(path, lines)
+        for index, line in enumerate(lines, 1):
+            lowered = line.lower()
+            literals = _string_literals(line)
+            if not literals:
+                continue
+            if "add_action" in lowered:
+                symbols.append(SymbolReference(f"action:{literals[0]}", "wordpress_hook", path, index, 2.0))
+            if "add_filter" in lowered:
+                symbols.append(SymbolReference(f"filter:{literals[0]}", "wordpress_hook", path, index, 2.0))
+            if "register_post_type" in lowered:
+                symbols.append(SymbolReference(f"cpt:{literals[0]}", "wordpress_cpt", path, index, 2.0))
+            if "register_taxonomy" in lowered:
+                symbols.append(SymbolReference(f"taxonomy:{literals[0]}", "wordpress_taxonomy", path, index, 2.0))
+            if "add_shortcode" in lowered:
+                symbols.append(SymbolReference(f"shortcode:{literals[0]}", "wordpress_shortcode", path, index, 2.0))
+            if "wp_enqueue_script" in lowered or "wp_enqueue_style" in lowered:
+                symbols.append(SymbolReference(f"asset:{literals[0]}", "wordpress_asset", path, index, 1.5))
+            if "get_template_part" in lowered or "locate_template" in lowered:
+                symbols.append(SymbolReference(f"template:{literals[0]}", "wordpress_template", path, index, 1.5))
+        return symbols
+
+    def extract_import_literals(self, path: str, lines: list[str]) -> list[str]:
+        values = super().extract_import_literals(path, lines)
+        for line in lines[:400]:
+            lowered = line.lower()
+            literals = _string_literals(line)
+            if not literals:
+                continue
+            if "get_template_part" in lowered:
+                values.extend(_wordpress_template_candidates(literals))
+            if "locate_template" in lowered:
+                values.extend(literals)
+            if "require" in lowered or "include" in lowered:
+                values.extend(literals)
+            if "wp_enqueue_script" in lowered or "wp_enqueue_style" in lowered:
+                values.extend(literal for literal in literals if "/" in literal or "." in literal)
+        return values
 
 
 def language_hint(path: str) -> str:
@@ -169,6 +239,19 @@ def _module_imports(line: str) -> list[str]:
     if lowered[0] == "use" and len(tokens) > 1:
         values.append("/".join(tokens[1:]))
     return values[:8]
+
+
+def _wordpress_template_candidates(literals: list[str]) -> list[str]:
+    if not literals:
+        return []
+    candidates = [literals[0]]
+    if len(literals) > 1:
+        candidates.append(f"{literals[0]}-{literals[1]}")
+    result: list[str] = []
+    for candidate in candidates:
+        result.append(candidate)
+        result.append(candidate + ".php")
+    return result
 
 
 def _brace_density(lines: list[str]) -> float:

@@ -1,4 +1,4 @@
-from code_context_py.adapters import AdapterRegistry, GenericAdapter, LanguageAdapter
+from code_context_py.adapters import AdapterRegistry, GenericAdapter, LanguageAdapter, WordPressAdapter
 from code_context_py.extractor import build_context_from_diff
 from code_context_py.github import (
     build_context_from_github_commit,
@@ -36,6 +36,7 @@ __all__ = [
     "LlmPackOptions",
     "LocalGitFileProvider",
     "SymbolReference",
+    "WordPressAdapter",
     "build_context_from_diff",
     "build_context_from_github_commit",
     "build_context_from_github_compare",

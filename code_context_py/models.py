@@ -37,6 +37,8 @@ class ExtractionOptions:
     debug_path: str | None = None
     debug_dir: str = "code-context-debug"
     debug_filename: str | None = None
+    llm_pack_max_chars: int = 70000
+    llm_pack_max_block_chars: int = 14000
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,7 @@ class LlmPackOptions:
     max_block_chars: int | None = None
     include_debug_notes: bool = False
     include_manifest: bool = True
+    preserve_changed_blocks: bool = True
 
 
 @dataclass(frozen=True)
@@ -178,8 +181,22 @@ class CodeContextReport:
     def to_prompt(self) -> str:
         return self._render(LlmPackOptions())
 
-    def to_llm_pack(self, max_chars: int | None = None, max_block_chars: int | None = None) -> str:
-        return self._render_llm_pack(LlmPackOptions(max_chars=max_chars, max_block_chars=max_block_chars))
+    def to_llm_pack(
+        self,
+        max_chars: int | None = None,
+        max_block_chars: int | None = None,
+        *,
+        include_debug_notes: bool = False,
+        include_manifest: bool = True,
+    ) -> str:
+        return self._render_llm_pack(
+            LlmPackOptions(
+                max_chars=max_chars,
+                max_block_chars=max_block_chars,
+                include_debug_notes=include_debug_notes,
+                include_manifest=include_manifest,
+            )
+        )
 
     def _render(self, options: LlmPackOptions) -> str:
         header = self._header_prompt()
@@ -308,11 +325,15 @@ class CodeContextReport:
             "warnings": list(self.warnings),
         }
 
-    def write_debug(self, path: str) -> None:
+    def write_debug(self, path: str, llm_pack: str | None = None) -> None:
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
+        payload = self.to_debug_dict()
+        if llm_pack is not None:
+            payload["llm_pack"] = llm_pack
+            payload["llm_pack_length"] = len(llm_pack)
         with target.open("w", encoding="utf-8") as file:
-            json.dump(self.to_debug_dict(), file, ensure_ascii=False, indent=2)
+            json.dump(payload, file, ensure_ascii=False, indent=2)
 
 
 def _append_blocks(parts: list[str], title: str, blocks: tuple[ContextBlock, ...], options: LlmPackOptions) -> None:

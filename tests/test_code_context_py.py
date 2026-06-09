@@ -1,4 +1,5 @@
 import unittest
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -57,6 +58,9 @@ class CodeContextPyTests(unittest.TestCase):
             self.assertIn("src/helper.ts", prompt)
             self.assertIn("Context graph", prompt)
             self.assertTrue(Path(debug_path).is_file())
+            debug_data = json.loads(Path(debug_path).read_text(encoding="utf-8"))
+            self.assertIn("llm_pack", debug_data)
+            self.assertIn("Code Context LLM Pack", debug_data["llm_pack"])
 
     def test_debug_true_writes_hashed_file_in_debug_dir(self):
         diff = """diff --git a/src/a.py b/src/a.py
@@ -146,6 +150,37 @@ class CodeContextPyTests(unittest.TestCase):
         prompt = report.to_prompt()
         self.assertIn("src/screens/mobile.ts repository reference", prompt)
         self.assertNotIn("node_modules/pkg/index.js repository reference", prompt)
+
+    def test_wordpress_hooks_templates_and_assets(self):
+        diff = """diff --git a/wp-content/themes/demo/functions.php b/wp-content/themes/demo/functions.php
+--- a/wp-content/themes/demo/functions.php
++++ b/wp-content/themes/demo/functions.php
+@@ -1,7 +1,7 @@
+ <?php
+ add_action('init', 'register_seller_cpt');
+ function register_seller_cpt() {
+-  register_post_type('seller', ['public' => false]);
++  register_post_type('seller', ['public' => true]);
+ }
+ get_template_part('template-parts/seller', 'card');
+"""
+        files = {
+            "wp-content/themes/demo/functions.php": (
+                "<?php\n"
+                "add_action('init', 'register_seller_cpt');\n"
+                "function register_seller_cpt() {\n"
+                "  register_post_type('seller', ['public' => true]);\n"
+                "}\n"
+                "get_template_part('template-parts/seller', 'card');\n"
+            ),
+            "wp-content/themes/demo/template-parts/seller-card.php": "<?php echo get_the_title();\n",
+            "wp-content/themes/demo/assets/seller.js": "document.querySelector('.seller-card')\n",
+        }
+        report = build_context_from_diff(diff, CallbackFileProvider(files.get, file_lister=lambda: list(files)))
+        prompt = report.to_prompt()
+        self.assertIn("wordpress_hook", prompt)
+        self.assertIn("wordpress_cpt", prompt)
+        self.assertIn("template-parts/seller-card.php", prompt)
 
     def test_llm_pack_is_explicitly_budgeted(self):
         diff = """diff --git a/src/a.py b/src/a.py

@@ -98,7 +98,13 @@ def build_context_from_diff(
     report = CodeContextReport(tuple(contexts), tuple(edges), tuple(warnings))
     target = _debug_target(diff_text, options, debug_path)
     if target:
-        report.write_debug(target)
+        report.write_debug(
+            target,
+            llm_pack=report.to_llm_pack(
+                max_chars=options.llm_pack_max_chars,
+                max_block_chars=options.llm_pack_max_block_chars,
+            ),
+        )
     return report
 
 
@@ -124,6 +130,8 @@ def _merge_options(options: ExtractionOptions | None, **overrides) -> Extraction
         "debug_path": base.debug_path,
         "debug_dir": base.debug_dir,
         "debug_filename": base.debug_filename,
+        "llm_pack_max_chars": base.llm_pack_max_chars,
+        "llm_pack_max_block_chars": base.llm_pack_max_block_chars,
     }
     for key, value in overrides.items():
         if value is not None:

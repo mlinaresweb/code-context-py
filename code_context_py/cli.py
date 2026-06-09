@@ -34,6 +34,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dependency-depth", type=int, default=2)
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--debug-path")
+    parser.add_argument("--debug-dir", default="code-context-debug")
+    parser.add_argument("--llm-pack-max-chars", type=int, default=70000)
+    parser.add_argument("--llm-pack-max-block-chars", type=int, default=14000)
     args = parser.parse_args(argv)
 
     options = ExtractionOptions(
@@ -44,6 +47,9 @@ def main(argv: list[str] | None = None) -> int:
         dependency_depth=args.dependency_depth,
         debug=args.debug,
         debug_path=args.debug_path,
+        debug_dir=args.debug_dir,
+        llm_pack_max_chars=args.llm_pack_max_chars,
+        llm_pack_max_block_chars=args.llm_pack_max_block_chars,
     )
 
     if args.diff == "github":

@@ -1,114 +1,238 @@
 # code-context-py
 
-`code-context-py` extracts the code context involved in a Git/GitHub diff and returns it in a shape that is useful for LLM agents, documentation assistants and code review tools.
+`code-context-py` turns Git and GitHub diffs into structured, LLM-ready code context.
 
-It is intentionally independent from DriveBot Doc. DriveBot Doc can consume it, but this package is public and does not contain private documentation logic.
+It is designed for documentation agents, code review agents, changelog generators, release note tools and internal engineering assistants that need to understand what changed without dumping an entire repository into a prompt.
 
-## What It Extracts
+## Features
 
-- Changed files and changed line numbers from unified diffs.
-- Full enclosing blocks around changed lines.
-- Exact file patch excerpts, including removed lines.
-- Related blocks in the same file based on changed identifiers.
-- Local dependency context from relative imports/includes/templates.
-- Repository-wide references to changed symbols/tokens when the provider can list files.
-- A lightweight context graph with files, symbols and dependency edges.
-- Debug JSON explaining why each block was included.
-- Full prompt output by default, plus optional compact LLM packs.
+- Parses unified diffs and GitHub patch responses.
+- Loads changed files at the target commit/ref.
+- Includes exact file patch excerpts, including removed and added lines.
+- Extracts full enclosing blocks around changed lines.
+- Finds related same-file blocks through changed identifiers.
+- Follows local dependencies from imports, includes, templates and aliases.
+- Resolves common project aliases from `tsconfig.json`, `jsconfig.json` and Composer `psr-4`.
+- Searches repository-wide references when the provider can list files.
+- Detects symbols across language families with a generic adapter system.
+- Includes a WordPress-aware adapter for hooks, filters, CPTs, taxonomies, shortcodes, enqueued assets and template parts.
+- Produces a full debug JSON report when `debug=True`.
+- Includes the exact compact LLM pack inside the debug JSON.
+- Provides a configurable `to_llm_pack(...)` output that prioritizes the most important context.
+- Works without native parser dependencies, while allowing custom adapters for deeper language-specific analysis.
 
-The default engine is language-agnostic and works across Python, JavaScript, TypeScript, PHP, WordPress, Vue, React, Astro, Java and similar codebases. Optional parser adapters can be registered later for deeper per-language analysis without replacing the generic fallback.
+## Installation
 
-## Install Locally
-
-From the private app while this package is still being developed:
-
-```powershell
-pip install -e ./diff_context_kit
-```
-
-After publishing:
-
-```powershell
+```bash
 pip install code-context-py
 ```
 
-## Python API
+For development from source:
+
+```bash
+git clone https://github.com/drivemegroup/code-context-py.git
+cd code-context-py
+pip install -e .
+```
+
+## Quick Start
 
 ```python
 from code_context_py import CallbackFileProvider, ExtractionOptions, build_context_from_diff
 
-provider = CallbackFileProvider(lambda path: load_file_at_commit(path))
+def load_file_at_ref(path: str) -> str | None:
+    ...
+
+provider = CallbackFileProvider(load_file_at_ref)
+
 report = build_context_from_diff(
     diff_text,
     provider,
     options=ExtractionOptions(debug=True),
 )
 
-full_prompt = report.to_prompt()
-small_prompt = report.to_llm_pack(max_chars=30000)
+full_context = report.to_prompt()
+llm_pack = report.to_llm_pack(max_chars=70000, max_block_chars=14000)
 ```
 
-With `debug=True`, the library creates `code-context-debug/{diff_hash}.json` automatically. You can customize it:
+With `debug=True`, the library writes:
 
-```python
-ExtractionOptions(debug=True, debug_dir="debug/code-context")
-ExtractionOptions(debug=True, debug_path="debug/context.json")
+```text
+code-context-debug/{diff_hash}.json
 ```
 
-## Testing From DriveBot Doc
+The debug JSON contains the full structured report and the compact LLM pack generated from that report.
 
-While developing inside DriveBot Doc, keep this package installed locally:
-
-```powershell
-pip install -e ./diff_context_kit
-```
-
-Enable library debug in code when you want it:
-
-```python
-build_context_from_diff(diff_text, provider, options=ExtractionOptions(debug=True))
-```
-
-The DriveBot Doc app uses `to_llm_pack(max_chars=70000, max_block_chars=14000)` for commit context, so the model receives a prioritized pack instead of the full debug report.
-
-## Local Git
+## Local Git Provider
 
 ```python
 from code_context_py import LocalGitFileProvider, build_context_from_diff
 
 provider = LocalGitFileProvider("/path/to/repo", "commit-sha")
 report = build_context_from_diff(diff_text, provider)
+pack = report.to_llm_pack(max_chars=70000)
 ```
 
-## GitHub
+`LocalGitFileProvider` can read files from a commit and list repository files, enabling dependency traversal and repository-wide reference search.
+
+## GitHub Commit
 
 ```python
 from code_context_py import build_context_from_github_commit
 
-prompt = build_context_from_github_commit(
+pack = build_context_from_github_commit(
     "owner/repo",
     "commit-sha",
     token="github-token",
+    max_chars=70000,
 )
 ```
 
-## CLI
+## GitHub Compare
 
-```powershell
-code-context-py --diff change.patch --repo-path C:\repo --ref commit-sha
-code-context-py --diff github --github-repo owner/repo --github-ref commit-sha --github-token $env:GITHUB_TOKEN
-code-context-py --diff github --github-repo owner/repo --github-ref commit-sha --debug-path debug/context.json
+```python
+from code_context_py import build_context_from_github_compare
+
+pack = build_context_from_github_compare(
+    "owner/repo",
+    "base-ref",
+    "head-ref",
+    token="github-token",
+    max_chars=70000,
+)
 ```
 
-Use `--max-chars` only when the target LLM has a strict context window. Without it, the prompt output includes the full extracted report.
+## Debug Mode
 
-## Design Notes
+Debug mode is enabled from code, not from environment variables:
 
-Perfect semantic analysis for every language is not realistic with one dependency-free parser. The package is built in layers:
+```python
+ExtractionOptions(debug=True)
+ExtractionOptions(debug=True, debug_dir="debug/code-context")
+ExtractionOptions(debug=True, debug_path="debug/context.json")
+```
 
-1. A strong generic extractor that works everywhere.
-2. A resolver for relative imports and common project aliases.
-3. A graph/report model that keeps reasoning metadata.
-4. Optional parser adapters, so projects can add tree-sitter or native analyzers later.
+The debug report includes:
 
-That gives useful context today and a clean path to deeper precision.
+- changed files
+- exact patch excerpts
+- symbols
+- enclosing blocks
+- related blocks
+- dependency blocks
+- repository reference blocks
+- graph edges
+- warnings
+- the compact LLM pack
+- the LLM pack length
+
+## LLM Pack
+
+`to_prompt()` returns the full extracted report. Use it for inspection or for very large context windows.
+
+`to_llm_pack(...)` returns a prioritized, compact prompt pack for LLMs:
+
+```python
+pack = report.to_llm_pack(
+    max_chars=70000,
+    max_block_chars=14000,
+)
+```
+
+Priority order:
+
+1. Exact file patches.
+2. Changed enclosing blocks.
+3. Dependency blocks.
+4. Same-file related blocks.
+5. Repository-wide references.
+6. File preludes.
+
+The pack includes a manifest and an omitted-section list when the budget is too small. The full context remains available in the debug JSON.
+
+## WordPress Support
+
+The default adapter registry includes WordPress-aware extraction for PHP themes/plugins and mixed WordPress codebases.
+
+It detects and relates context around:
+
+- `add_action`
+- `add_filter`
+- `register_post_type`
+- `register_taxonomy`
+- `add_shortcode`
+- `wp_enqueue_script`
+- `wp_enqueue_style`
+- `get_template_part`
+- `locate_template`
+- PHP `require` / `include`
+- theme templates
+- template parts
+- JS/CSS/SCSS assets referenced by changed code
+
+This is still dependency-free. For highly specialized projects, you can register your own adapter.
+
+## Custom Adapters
+
+```python
+from code_context_py import AdapterRegistry, build_context_from_diff
+
+registry = AdapterRegistry()
+registry.register(MyLanguageAdapter())
+
+report = build_context_from_diff(diff_text, provider, adapters=registry)
+```
+
+Adapters can customize:
+
+- file support detection
+- enclosing range detection
+- related range detection
+- symbol extraction
+- import/template/dependency extraction
+- tokenization
+
+## CLI
+
+```bash
+code-context-py --diff change.patch --repo-path /path/to/repo --ref commit-sha
+code-context-py --diff github --github-repo owner/repo --github-ref commit-sha --github-token "$GITHUB_TOKEN"
+code-context-py --diff github-compare --github-repo owner/repo --github-base main --github-head feature --github-token "$GITHUB_TOKEN"
+```
+
+Useful options:
+
+```bash
+--max-chars 70000
+--max-block-chars 14000
+--max-changed-files 50
+--max-blocks-per-file 8
+--dependency-depth 2
+--debug
+--debug-dir code-context-debug
+--debug-path debug/context.json
+--llm-pack-max-chars 70000
+--llm-pack-max-block-chars 14000
+```
+
+## Publishing
+
+```bash
+python -m pip install --upgrade build twine
+python -m build
+python -m twine upload dist/*
+```
+
+## Design Philosophy
+
+No generic tool can provide perfect semantic call graphs for every programming language and framework without language-specific parsers. `code-context-py` is built to be robust in real mixed repositories by combining:
+
+- exact diff data
+- full changed blocks
+- dependency traversal
+- repository-wide reference search
+- framework-aware adapters
+- compact prompt packing
+- full debug inspection
+
+This makes it useful immediately across many languages while keeping a clean path for deeper adapters where a project needs more precision.
