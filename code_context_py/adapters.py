@@ -223,6 +223,21 @@ def _string_literals(line: str) -> list[str]:
 
 
 def _module_imports(line: str) -> list[str]:
+    stripped = line.strip().rstrip(";")
+    lowered_line = stripped.lower()
+    if lowered_line.startswith("from ") and " import " in lowered_line:
+        module = stripped[5 : lowered_line.index(" import ")].strip()
+        if module:
+            return [module.replace("\\", "/").replace(".", "/")]
+    if lowered_line.startswith("import "):
+        raw_modules = stripped[7:].split(",")
+        values = []
+        for raw_module in raw_modules:
+            module = raw_module.strip().split()[0] if raw_module.strip() else ""
+            if module:
+                values.append(module.replace("\\", "/").replace(".", "/"))
+        if values:
+            return values[:8]
     cleaned = line.replace(";", " ").replace(",", " ")
     tokens = scan_tokens(cleaned)
     if not tokens:

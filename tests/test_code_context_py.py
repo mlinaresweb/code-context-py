@@ -152,6 +152,36 @@ class CodeContextPyTests(unittest.TestCase):
         self.assertIn("src/screens/mobile.ts repository reference", prompt)
         self.assertNotIn("node_modules/pkg/index.js repository reference", prompt)
 
+    def test_repository_reference_search_ignores_workflows_and_weak_matches(self):
+        diff = """diff --git a/includes/data-insights/dmr-partnerships.php b/includes/data-insights/dmr-partnerships.php
+--- a/includes/data-insights/dmr-partnerships.php
++++ b/includes/data-insights/dmr-partnerships.php
+@@ -1,3 +1,6 @@
++<?php
++$seller_count = count_users();
++$seller_total = isset( $seller_count['avail_roles']['seller'] ) ? (int) $seller_count['avail_roles']['seller'] : 0;
+ <section>
+   <h2>DMR Partnerships</h2>
+ </section>
+"""
+        files = {
+            "includes/data-insights/dmr-partnerships.php": (
+                "<?php\n"
+                "$seller_count = count_users();\n"
+                "$seller_total = isset( $seller_count['avail_roles']['seller'] ) ? (int) $seller_count['avail_roles']['seller'] : 0;\n"
+                "<section>\n  <h2>DMR Partnerships</h2>\n</section>\n"
+            ),
+            ".github/workflows/deploy.yml": "ssh-keyscan drivemegroup.net\nseller\n",
+            "404.php": "<?php echo 'seller';\n",
+            "includes/admin/seller-stats.php": "<?php\n$count = count_users();\necho $seller_total;\n",
+        }
+        provider = CallbackFileProvider(files.get, file_lister=lambda: list(files))
+        report = build_context_from_diff(diff, provider)
+        prompt = report.to_prompt()
+        self.assertNotIn(".github/workflows/deploy.yml repository reference", prompt)
+        self.assertNotIn("404.php repository reference", prompt)
+        self.assertIn("includes/admin/seller-stats.php repository reference", prompt)
+
     def test_wordpress_hooks_templates_and_assets(self):
         diff = """diff --git a/wp-content/themes/demo/functions.php b/wp-content/themes/demo/functions.php
 --- a/wp-content/themes/demo/functions.php

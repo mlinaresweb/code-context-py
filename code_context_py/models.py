@@ -23,13 +23,17 @@ class ExtractionOptions:
     max_reference_blocks: int = 24
     ignored_path_parts: tuple[str, ...] = (
         ".git",
+        ".github",
+        ".idea",
         ".next",
         ".nuxt",
         ".venv",
+        ".vscode",
         "__pycache__",
         "build",
         "coverage",
         "dist",
+        "logs",
         "node_modules",
         "vendor",
     )

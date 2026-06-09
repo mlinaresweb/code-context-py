@@ -270,7 +270,7 @@ def _repository_reference_blocks(
     if not callable(file_lister):
         return []
     adapter = adapters.adapter_for(path, "\n".join(lines))
-    tokens = _reference_tokens(path, lines, changed_lines, adapter)
+    tokens, strong_tokens = _reference_token_sets(path, lines, changed_lines, adapter)
     if not tokens:
         return []
     blocks: list[ContextBlock] = []
@@ -292,14 +292,16 @@ def _repository_reference_blocks(
         ranges: list[tuple[int, int, float]] = []
         for index, line in enumerate(candidate_lines, 1):
             score = _token_score(line, tokens, candidate_adapter)
-            if score >= 1:
+            strong_score = _token_score(line, strong_tokens, candidate_adapter)
+            if strong_score >= 1 or score >= 2:
                 start, end = candidate_adapter.related_range(candidate_lines, index, options.max_related_lines)
-                ranges.append((start, end, float(score)))
+                ranges.append((start, end, float(score + strong_score)))
         if not ranges:
             continue
         referenced_files += 1
         sorted_ranges = sorted(ranges, key=lambda item: item[2], reverse=True)
-        for start, end in _merge_ranges([(start, end) for start, end, _ in sorted_ranges])[:2]:
+        merged_ranges = _merge_scored_ranges(sorted_ranges)[:2]
+        for start, end, score in merged_ranges:
             blocks.append(
                 ContextBlock(
                     f"{candidate} repository reference",
@@ -307,24 +309,54 @@ def _repository_reference_blocks(
                     end,
                     _slice_text(candidate_lines, start, end),
                     "repository-wide-token-reference",
-                    2.5,
+                    score,
                 )
             )
-            edges.append(ContextEdge(candidate, path, "references", "repository-wide token reference", 0.7))
+            edges.append(ContextEdge(candidate, path, "references", "repository-wide token reference", min(1.0, score / 4)))
             if len(blocks) >= options.max_reference_blocks:
                 break
     return blocks
 
 
-def _reference_tokens(path, lines, changed_lines, adapter) -> tuple[str, ...]:
+def _reference_token_sets(path, lines, changed_lines, adapter) -> tuple[tuple[str, ...], tuple[str, ...]]:
     changed = set(_changed_tokens(lines, changed_lines, adapter, limit=32))
     nearby_symbols = {
         symbol.name
         for symbol in adapter.extract_symbols(path, lines)
         if any(abs(symbol.line - line) <= 25 for line in changed_lines)
     }
-    tokens = sorted((changed | nearby_symbols) - _COMMON_TOKENS, key=lambda item: (-len(item), item))
-    return tuple(token for token in tokens if len(token) >= 3)[:32]
+    symbol_parts = {_symbol_tail(symbol) for symbol in nearby_symbols}
+    compound_changed = {
+        token
+        for token in changed
+        if ("_" in token or "$" in token or any(char.isupper() for char in token[1:]))
+    }
+    strong = {
+        token
+        for token in nearby_symbols | symbol_parts | compound_changed
+        if _is_useful_reference_token(token, min_length=4)
+    }
+    regular = {
+        token
+        for token in changed | strong
+        if _is_useful_reference_token(token, min_length=4)
+    }
+    tokens = tuple(sorted(regular, key=lambda item: (-len(item), item))[:32])
+    strong_tokens = tuple(sorted(strong, key=lambda item: (-len(item), item))[:24])
+    return tokens, strong_tokens
+
+
+def _symbol_tail(symbol: str) -> str:
+    return symbol.rsplit(":", 1)[-1]
+
+
+def _is_useful_reference_token(token: str, min_length: int = 3) -> bool:
+    lowered = token.lower().strip("_$")
+    if len(lowered) < min_length or lowered in _COMMON_TOKENS:
+        return False
+    if lowered.isdigit():
+        return False
+    return True
 
 
 def _is_candidate_source(path: str, options: ExtractionOptions) -> bool:
@@ -380,8 +412,6 @@ def _is_candidate_source(path: str, options: ExtractionOptions) -> bool:
         ".twig",
         ".vue",
         ".xml",
-        ".yaml",
-        ".yml",
     )
     return lowered.endswith(source_suffixes)
 
@@ -392,7 +422,7 @@ def _changed_tokens(lines, changed_lines, adapter, limit: int = 24) -> tuple[str
         if 1 <= line_number <= len(lines):
             for token in adapter.tokens(lines[line_number - 1]):
                 lowered = token.lower()
-                if len(token) < 3 or lowered in _COMMON_TOKENS:
+                if not _is_useful_reference_token(token):
                     continue
                 counts[token] = counts.get(token, 0) + 1
     ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
@@ -425,6 +455,20 @@ def _merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
         else:
             merged.append((start, end))
     return merged
+
+
+def _merge_scored_ranges(ranges: list[tuple[int, int, float]]) -> list[tuple[int, int, float]]:
+    if not ranges:
+        return []
+    ordered = sorted(ranges, key=lambda item: (item[0], item[1]))
+    merged = [ordered[0]]
+    for start, end, score in ordered[1:]:
+        last_start, last_end, last_score = merged[-1]
+        if start <= last_end + 8:
+            merged[-1] = (last_start, max(last_end, end), max(last_score, score))
+        else:
+            merged.append((start, end, score))
+    return sorted(merged, key=lambda item: item[2], reverse=True)
 
 
 def _inside_any(line_number: int, ranges: list[tuple[int, int]]) -> bool:
@@ -462,6 +506,18 @@ _COMMON_TOKENS = {
     "static",
     "async",
     "await",
+    "article",
+    "button",
+    "class",
+    "count",
+    "data",
+    "echo",
     "import",
     "from",
+    "html",
+    "php",
+    "section",
+    "span",
+    "total",
+    "value",
 }
