@@ -9,13 +9,14 @@ It is designed for documentation agents, code review agents, changelog generator
 - Parses unified diffs and GitHub patch responses.
 - Loads changed files at the target commit/ref.
 - Includes exact file patch excerpts, including removed and added lines.
-- Extracts full enclosing blocks around changed lines.
+- Extracts precise enclosing blocks around changed lines, including PHP/WordPress closures and functions without swallowing whole files.
 - Finds related same-file blocks through changed identifiers.
 - Follows local dependencies from imports, includes, templates and aliases.
 - Resolves common project aliases from `tsconfig.json`, `jsconfig.json` and Composer `psr-4`.
 - Searches repository-wide references when the provider can list files.
 - Detects symbols across language families with a generic adapter system.
-- Includes a WordPress-aware adapter for hooks, filters, CPTs, taxonomies, shortcodes, enqueued assets and template parts.
+- Includes a WordPress-aware adapter for hooks, filters, CPTs, taxonomies, shortcodes, enqueued asset symbols and template parts.
+- Keeps WordPress dependency traversal focused on real PHP includes and templates, avoiding unrelated theme assets in code-focused context packs.
 - Uses `raw.githubusercontent.com` first for private GitHub file content when a token is provided, avoiding slow `contents` API lookups and GitHub content rate-limit failures.
 - Caches GitHub tree listings and fetched files during each extraction, so dependency resolution does not repeat network calls.
 - Produces a full debug JSON report when `debug=True`.
@@ -186,11 +187,12 @@ pack = report.to_llm_pack(
 Priority order:
 
 1. Exact file patches.
-2. Changed enclosing blocks.
-3. Dependency blocks.
-4. Same-file related blocks.
-5. Repository-wide references.
-6. File preludes.
+2. Compact manifest.
+3. Changed enclosing blocks.
+4. Dependency blocks.
+5. Same-file related blocks.
+6. Repository-wide references.
+7. File preludes.
 
 The pack includes a manifest and an omitted-section list when the budget is too small. The full context remains available in the debug JSON.
 
@@ -212,7 +214,8 @@ It detects and relates context around:
 - PHP `require` / `include`
 - theme templates
 - template parts
-- JS/CSS/SCSS assets referenced by changed code
+
+For PHP/WordPress, dependency traversal follows PHP `require` / `include`, `get_template_part` and `locate_template`. Enqueued JS/CSS assets are still detected as symbols, but they are not automatically pulled into the dependency context unless you provide a custom adapter that opts into that behavior.
 
 This is still dependency-free. For highly specialized projects, you can register your own adapter.
 

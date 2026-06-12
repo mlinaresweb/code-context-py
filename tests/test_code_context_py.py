@@ -213,6 +213,95 @@ class CodeContextPyTests(unittest.TestCase):
         self.assertIn("wordpress_cpt", prompt)
         self.assertIn("template-parts/seller-card.php", prompt)
 
+    def test_wordpress_php_context_is_precise_and_ignores_unrelated_assets(self):
+        diff = """diff --git a/features/chatbot/functions.php b/features/chatbot/functions.php
+--- a/features/chatbot/functions.php
++++ b/features/chatbot/functions.php
+@@ -8,7 +8,10 @@
+             if (empty($phone)) {
+                 return new WP_REST_Response(['error' => 'Phone missing'], 400);
+             }
+-            $token = obtener_token_bot_by_phone($phone);
+-            return ['token' => $token];
++            $res = obtener_token_bot_by_phone($phone, true);
++            return [
++                'token' => $res['token'],
++                'user' => $res['user']
++            ];
+         },
+         'permission_callback' => 'permission_api'
+@@ -24,7 +27,14 @@ function obtener_token_bot_guest_by_phone($phone) {
+     return $jwt;
+ }
+-function obtener_token_bot_by_phone($phone) {
++function obtener_token_bot_by_phone($phone, $with_user = false) {
+     $user = get_user_by('login', $phone);
++    if ($with_user) {
++        return [
++            'token' => obtener_token_bot_usuario_jwt($user->ID),
++            'user' => ['email' => $user->user_email]
++        ];
++    }
+     return obtener_token_bot_usuario_jwt($user->ID);
+ }
+"""
+        content = (
+            "<?php\n"
+            "wp_enqueue_style('brand', get_template_directory_uri() . '/css/brand.css');\n"
+            "add_action('rest_api_init', function () {\n"
+            "    register_rest_route('drenting/v1', '/token-by-phone', [\n"
+            "        'methods' => 'GET',\n"
+            "        'callback' => function($request) {\n"
+            "            $phone = $request->get_param('phone');\n"
+            "            if (empty($phone)) {\n"
+            "                return new WP_REST_Response(['error' => 'Phone missing'], 400);\n"
+            "            }\n"
+            "            $res = obtener_token_bot_by_phone($phone, true);\n"
+            "            return [\n"
+            "                'token' => $res['token'],\n"
+            "                'user' => $res['user']\n"
+            "            ];\n"
+            "        },\n"
+            "        'permission_callback' => 'permission_api'\n"
+            "    ]);\n"
+            "});\n"
+            "function obtener_token_bot_usuario_jwt($user_id) {\n"
+            "    return 'jwt-' . $user_id;\n"
+            "}\n"
+            "function obtener_token_bot_guest_by_phone($phone) {\n"
+            "    $jwt = 'guest-' . $phone;\n"
+            "    return $jwt;\n"
+            "}\n"
+            "function obtener_token_bot_by_phone($phone, $with_user = false) {\n"
+            "    $user = get_user_by('login', $phone);\n"
+            "    if ($with_user) {\n"
+            "        return [\n"
+            "            'token' => obtener_token_bot_usuario_jwt($user->ID),\n"
+            "            'user' => ['email' => $user->user_email]\n"
+            "        ];\n"
+            "    }\n"
+            "    return obtener_token_bot_usuario_jwt($user->ID);\n"
+            "}\n"
+            "get_template_part('template-parts/seller', 'card');\n"
+        )
+        files = {
+            "features/chatbot/functions.php": content,
+            "css/brand.css": ".seller { color: red; }\n",
+            "template-parts/seller-card.php": "<?php echo get_the_title();\n",
+        }
+        report = build_context_from_diff(diff, CallbackFileProvider(files.get, file_lister=lambda: list(files)))
+        file_context = report.files[0]
+        primary_ranges = [(block.start_line, block.end_line) for block in file_context.primary_blocks]
+        self.assertGreaterEqual(len(primary_ranges), 2)
+        self.assertTrue(all((end - start + 1) < 40 for start, end in primary_ranges))
+        self.assertNotIn("css/brand.css", file_context.imports)
+        related_ranges = [(block.start_line, block.end_line) for block in file_context.related_blocks]
+        self.assertIn((20, 22), related_ranges)
+        self.assertNotIn((323, 401), related_ranges)
+        prompt = report.to_prompt()
+        self.assertIn("function obtener_token_bot_usuario_jwt", prompt)
+        self.assertIn("get_template_part", prompt)
+
     def test_llm_pack_is_explicitly_budgeted(self):
         diff = """diff --git a/src/a.py b/src/a.py
 --- a/src/a.py

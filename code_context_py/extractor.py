@@ -189,17 +189,31 @@ def _primary_blocks(path, lines, changed_lines, adapter, options) -> list[Contex
 
 def _related_blocks(path, lines, changed_lines, primary, adapter, options) -> list[ContextBlock]:
     tokens = _changed_tokens(lines, changed_lines, adapter)
-    if not tokens:
+    call_tokens = _changed_call_tokens(lines, changed_lines)
+    strong_tokens = _strong_context_tokens(tokens + call_tokens)
+    if not tokens and not call_tokens:
         return []
     occupied = [(block.start_line, block.end_line) for block in primary]
     ranges: list[tuple[int, int, float]] = []
+    symbols = adapter.extract_symbols(path, lines)
+    changed_symbol_tokens = tuple(
+        symbol.name
+        for symbol in symbols
+        if _inside_any(symbol.line, occupied) and _is_useful_reference_token(symbol.name, min_length=4)
+    )
+    for symbol in symbols:
+        if _inside_any(symbol.line, occupied):
+            continue
+        if _symbol_matches_context(symbol.name, strong_tokens):
+            start, end = adapter.related_range(lines, symbol.line, options.max_related_lines)
+            ranges.append((start, end, 8.0 + symbol.score))
     for index, line in enumerate(lines, 1):
         if _inside_any(index, occupied):
             continue
-        score = _token_score(line, tokens, adapter)
-        if score >= 2:
+        call_score = _call_token_score(line, changed_symbol_tokens)
+        if call_score >= 1:
             start, end = adapter.related_range(lines, index, options.max_related_lines)
-            ranges.append((start, end, float(score)))
+            ranges.append((start, end, float(call_score * 4)))
         if len(ranges) >= options.max_blocks_per_file * 3:
             break
     merged = [(start, end) for start, end, _ in sorted(ranges, key=lambda item: item[2], reverse=True)]
@@ -221,7 +235,8 @@ def _dependency_blocks(
 ) -> list[ContextBlock]:
     if depth <= 0 or len(visited) >= options.max_dependency_files:
         return []
-    tokens = _changed_tokens(lines, changed_lines, adapters.adapter_for(path, "\n".join(lines)))
+    adapter = adapters.adapter_for(path, "\n".join(lines))
+    tokens = _strong_context_tokens(_changed_tokens(lines, changed_lines, adapter) + _changed_call_tokens(lines, changed_lines))
     blocks: list[ContextBlock] = []
     for import_path in imports:
         if import_path in visited or len(visited) >= options.max_dependency_files:
@@ -429,6 +444,64 @@ def _changed_tokens(lines, changed_lines, adapter, limit: int = 24) -> tuple[str
     return tuple(token for token, _ in ranked[:limit])
 
 
+def _changed_call_tokens(lines, changed_lines, limit: int = 24) -> tuple[str, ...]:
+    counts: dict[str, int] = {}
+    for line_number in changed_lines:
+        if 1 <= line_number <= len(lines):
+            for token in _call_like_tokens(lines[line_number - 1]):
+                if not _is_useful_reference_token(token, min_length=4):
+                    continue
+                counts[token] = counts.get(token, 0) + 1
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return tuple(token for token, _ in ranked[:limit])
+
+
+def _call_like_tokens(line: str) -> tuple[str, ...]:
+    tokens: list[str] = []
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if char.isalpha() or char in {"_", "$"}:
+            start = index
+            index += 1
+            while index < len(line) and (line[index].isalnum() or line[index] in {"_", "$"}):
+                index += 1
+            token = line[start:index].lstrip("$")
+            lookahead = index
+            while lookahead < len(line) and line[lookahead].isspace():
+                lookahead += 1
+            if lookahead < len(line) and line[lookahead] == "(":
+                tokens.append(token)
+            continue
+        index += 1
+    return tuple(tokens)
+
+
+def _strong_context_tokens(tokens: tuple[str, ...]) -> tuple[str, ...]:
+    strong = []
+    seen: set[str] = set()
+    for token in tokens:
+        lowered = token.lower().strip("_$")
+        if token in seen or not _is_useful_reference_token(token, min_length=4):
+            continue
+        if "_" in token or "$" in token or any(char.isupper() for char in token[1:]) or len(lowered) >= 8:
+            strong.append(token)
+            seen.add(token)
+    return tuple(strong[:32])
+
+
+def _symbol_matches_context(symbol_name: str, tokens: tuple[str, ...]) -> bool:
+    if not tokens:
+        return False
+    tail = _symbol_tail(symbol_name)
+    return symbol_name in tokens or tail in tokens
+
+
+def _call_token_score(line: str, tokens: tuple[str, ...]) -> int:
+    calls = set(_call_like_tokens(line))
+    return sum(1 for token in tokens if token in calls)
+
+
 def _token_score(line: str, tokens: tuple[str, ...], adapter) -> int:
     line_tokens = set(adapter.tokens(line))
     return sum(1 for token in tokens if token in line_tokens)
@@ -450,7 +523,7 @@ def _merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
     merged = [sorted_ranges[0]]
     for start, end in sorted_ranges[1:]:
         last_start, last_end = merged[-1]
-        if start <= last_end + 8:
+        if start <= last_end + 2:
             merged[-1] = (last_start, max(last_end, end))
         else:
             merged.append((start, end))
@@ -464,7 +537,7 @@ def _merge_scored_ranges(ranges: list[tuple[int, int, float]]) -> list[tuple[int
     merged = [ordered[0]]
     for start, end, score in ordered[1:]:
         last_start, last_end, last_score = merged[-1]
-        if start <= last_end + 8:
+        if start <= last_end + 2:
             merged[-1] = (last_start, max(last_end, end), max(last_score, score))
         else:
             merged.append((start, end, score))

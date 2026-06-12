@@ -248,10 +248,12 @@ class CodeContextReport:
                 omitted.append(label)
 
         add(self._llm_header(), "report header", compact=False)
+        exact_sections, context_sections = self._priority_sections(options)
+        for label, text in exact_sections:
+            add(text, label, compact=True)
         if options.include_manifest:
             add(self._manifest_prompt(), "manifest", compact=True)
-
-        for label, text in self._priority_sections(options):
+        for label, text in context_sections:
             add(text, label, compact=True)
 
         if omitted:
@@ -283,6 +285,9 @@ class CodeContextReport:
             )
             symbols = ", ".join(f"{item.kind}:{item.name}@{item.line}" for item in file.symbols[:16])
             parts.append(f"- {file.path} [{file.language_hint or 'unknown'}] lines={list(file.changed_lines)} {counts}")
+            ranges = _manifest_ranges(file)
+            if ranges:
+                parts.append(f"  blocks: {ranges}")
             if symbols:
                 parts.append(f"  symbols: {symbols}")
             if file.imports:
@@ -293,11 +298,12 @@ class CodeContextReport:
                 parts.append(f"- {edge.kind}: {edge.source} -> {edge.target} ({edge.reason})")
         return "\n".join(parts)
 
-    def _priority_sections(self, options: LlmPackOptions) -> list[tuple[str, str]]:
+    def _priority_sections(self, options: LlmPackOptions) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
         sections: list[tuple[float, str, str]] = []
+        exact_sections: list[tuple[str, str]] = []
         for file in self.files:
             if file.diff_excerpt:
-                sections.append((100.0, f"{file.path} patch", _section(f"## Exact Patch: {file.path}", file.diff_excerpt, options.max_block_chars)))
+                exact_sections.append((f"{file.path} patch", _section(f"## Exact Patch: {file.path}", file.diff_excerpt, options.max_block_chars)))
             for block in file.primary_blocks:
                 sections.append((90.0 + block.score, f"{file.path} changed block", _block_section(file.path, "Changed Block", block, options)))
             for block in file.dependency_blocks:
@@ -308,7 +314,7 @@ class CodeContextReport:
                 sections.append((50.0 + block.score, f"{file.path} repository reference", _block_section(file.path, "Repository Reference", block, options)))
             if file.prelude:
                 sections.append((30.0, f"{file.path} prelude", _section(f"## Prelude: {file.path}", file.prelude, options.max_block_chars)))
-        return [(label, text) for _, label, text in sorted(sections, key=lambda item: item[0], reverse=True)]
+        return exact_sections, [(label, text) for _, label, text in sorted(sections, key=lambda item: item[0], reverse=True)]
 
     def _header_prompt(self) -> str:
         parts = ["# Code Context Report"]
@@ -362,6 +368,20 @@ def _block_section(file_path: str, kind: str, block: ContextBlock, options: LlmP
 
 def _section(title: str, text: str, max_chars: int | None) -> str:
     return title + "\n\n" + _fence(_maybe_compact(text, max_chars))
+
+
+def _manifest_ranges(file: FileContext) -> str:
+    sections = []
+    for label, blocks in (
+        ("changed", file.primary_blocks),
+        ("related", file.related_blocks),
+        ("deps", file.dependency_blocks),
+        ("refs", file.reference_blocks),
+    ):
+        if blocks:
+            rendered = ", ".join(f"{block.start_line}-{block.end_line}" for block in blocks[:8])
+            sections.append(f"{label}={rendered}")
+    return "; ".join(sections)
 
 
 def _fence(text: str) -> str:

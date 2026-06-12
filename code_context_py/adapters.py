@@ -108,6 +108,12 @@ class WordPressAdapter(GenericAdapter):
         lowered_content = content.lower()
         return any(marker in lowered_path for marker in markers) or any(marker in lowered_content for marker in content_markers)
 
+    def enclosing_range(self, lines: list[str], line_number: int, max_lines: int | None = None) -> tuple[int, int]:
+        return _brace_range(lines, line_number, max_lines)
+
+    def related_range(self, lines: list[str], line_number: int, max_lines: int | None = None) -> tuple[int, int]:
+        return _brace_range(lines, line_number, max_lines)
+
     def extract_symbols(self, path: str, lines: list[str]) -> list[SymbolReference]:
         symbols = super().extract_symbols(path, lines)
         for index, line in enumerate(lines, 1):
@@ -132,20 +138,23 @@ class WordPressAdapter(GenericAdapter):
         return symbols
 
     def extract_import_literals(self, path: str, lines: list[str]) -> list[str]:
-        values = super().extract_import_literals(path, lines)
+        if not path.lower().endswith((".php", ".blade.php")):
+            return super().extract_import_literals(path, lines)
+        values: list[str] = []
         for line in lines[:400]:
-            lowered = line.lower()
+            stripped = line.strip()
+            lowered = stripped.lower()
             literals = _string_literals(line)
+            if _looks_like_php_use_line(stripped):
+                values.extend(_module_imports(stripped))
             if not literals:
                 continue
             if "get_template_part" in lowered:
                 values.extend(_wordpress_template_candidates(literals))
             if "locate_template" in lowered:
                 values.extend(literals)
-            if "require" in lowered or "include" in lowered:
+            if _looks_like_php_include_line(stripped):
                 values.extend(literals)
-            if "wp_enqueue_script" in lowered or "wp_enqueue_style" in lowered:
-                values.extend(literal for literal in literals if "/" in literal or "." in literal)
         return values
 
 
@@ -277,33 +286,95 @@ def _brace_density(lines: list[str]) -> float:
 
 def _brace_range(lines: list[str], line_number: int, max_lines: int | None) -> tuple[int, int]:
     target = min(max(line_number, 1), len(lines))
-    depths = _brace_depths(lines)
-    target_depth = depths[target - 1] if depths else 0
-    start = target
-    while start > 1:
-        if depths[start - 2] < target_depth and _is_boundary_line(lines[start - 2]):
-            break
-        start -= 1
-        if max_lines is not None and target - start > max_lines // 2:
-            break
-    end = target
-    while end < len(lines):
-        if depths[end - 1] < target_depth and end > target:
-            break
-        end += 1
-        if max_lines is not None and end - target > max_lines // 2:
-            break
+    block_start = _nearest_open_brace_line(lines, target)
+    if block_start is None:
+        return _indent_range(lines, line_number, max_lines)
+    block_end = _matching_close_brace_line(lines, block_start) or target
+    start = _expand_call_context_start(lines, block_start)
+    end = max(block_end, target)
+    if start < block_start and "{" in _code_chars(lines[start - 1]):
+        end = max(end, _matching_close_brace_line(lines, start) or end)
+    if max_lines is not None and end - start + 1 > max_lines:
+        half = max(max_lines // 2, 1)
+        start = max(1, target - half)
+        end = min(len(lines), start + max_lines - 1)
     return max(1, start), min(len(lines), end)
 
 
-def _brace_depths(lines: list[str]) -> list[int]:
-    depths: list[int] = []
+def _nearest_open_brace_line(lines: list[str], target: int) -> int | None:
+    stack: list[int] = []
+    closing_owner: int | None = None
+    for index, line in enumerate(lines[:target], 1):
+        for char in _code_chars(line):
+            if char == "{":
+                stack.append(index)
+            elif char == "}" and stack:
+                if index == target and closing_owner is None:
+                    closing_owner = stack[-1]
+                stack.pop()
+    if closing_owner is not None:
+        return closing_owner
+    if stack:
+        return stack[-1]
+    return None
+
+
+def _matching_close_brace_line(lines: list[str], start_line: int) -> int | None:
     depth = 0
-    for line in lines:
-        depth += line.count("{")
-        depths.append(depth)
-        depth = max(0, depth - line.count("}"))
-    return depths
+    opened = False
+    for index, line in enumerate(lines[start_line - 1 :], start_line):
+        for char in _code_chars(line):
+            if char == "{":
+                depth += 1
+                opened = True
+            elif char == "}" and opened:
+                depth -= 1
+                if depth <= 0:
+                    return index
+    return None
+
+
+def _code_chars(line: str) -> str:
+    result: list[str] = []
+    quote: str | None = None
+    escaped = False
+    index = 0
+    while index < len(line):
+        char = line[index]
+        next_char = line[index + 1] if index + 1 < len(line) else ""
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            result.append(" ")
+        elif char in {"'", '"', "`"}:
+            quote = char
+            result.append(" ")
+        elif char == "/" and next_char == "/":
+            break
+        elif char == "#":
+            break
+        else:
+            result.append(char)
+        index += 1
+    return "".join(result)
+
+
+def _expand_call_context_start(lines: list[str], block_start: int) -> int:
+    start = block_start
+    for candidate in range(block_start - 1, max(block_start - 7, 0), -1):
+        stripped = lines[candidate - 1].strip()
+        if not stripped:
+            break
+        if stripped.startswith(("}", "return ")):
+            break
+        if stripped.endswith(";") or stripped.endswith(");"):
+            break
+        start = candidate
+    return start
 
 
 def _indent_range(lines: list[str], line_number: int, max_lines: int | None) -> tuple[int, int]:
@@ -335,3 +406,13 @@ def _indent(line: str) -> int:
 def _is_boundary_line(line: str) -> bool:
     stripped = line.strip()
     return bool(stripped) and not stripped.startswith("//") and not stripped.startswith("*")
+
+
+def _looks_like_php_use_line(line: str) -> bool:
+    lowered = line.lower()
+    return lowered.startswith("use ") and lowered.endswith(";")
+
+
+def _looks_like_php_include_line(line: str) -> bool:
+    lowered = line.lower()
+    return lowered.startswith(("require ", "require(", "require_once ", "require_once(", "include ", "include(", "include_once ", "include_once("))
