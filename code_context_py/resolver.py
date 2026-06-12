@@ -79,14 +79,29 @@ class ProjectResolver:
 def _dedupe_existing(candidates: list[str], provider: FileProvider) -> list[str]:
     seen: set[str] = set()
     result: list[str] = []
+    listed_files = _listed_files(provider)
     for candidate in candidates:
         normalized = str(PurePosixPath(candidate))
         if normalized in seen:
             continue
         seen.add(normalized)
+        if listed_files is not None:
+            if normalized in listed_files:
+                result.append(normalized)
+            continue
         if provider.get_file(normalized) is not None:
             result.append(normalized)
     return result
+
+
+def _listed_files(provider: FileProvider) -> set[str] | None:
+    file_lister = getattr(provider, "list_files", None)
+    if not callable(file_lister):
+        return None
+    files = file_lister()
+    if not files:
+        return None
+    return {str(PurePosixPath(path)) for path in files}
 
 
 def _expand_path(path: str) -> list[str]:

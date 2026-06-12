@@ -94,15 +94,25 @@ class GitHubFileProvider:
         self.api_base_url = api_base_url.rstrip("/")
         self.last_error: str | None = None
         self._tree_sha: str | None = None
+        self._file_cache: dict[str, str | None] = {}
+        self._files_cache: list[str] | None = None
 
     def get_file(self, path: str) -> str | None:
+        if path in self._file_cache:
+            return self._file_cache[path]
+        raw_content = self._get_file_from_raw_github(path)
+        if raw_content is not None:
+            self._file_cache[path] = raw_content
+            return raw_content
         safe_path = urllib.parse.quote(path, safe="/")
         safe_ref = urllib.parse.quote(self.ref)
         raw_url = f"{self.api_base_url}/repos/{self.repository}/contents/{safe_path}?ref={safe_ref}"
         raw_request = urllib.request.Request(raw_url, headers=self._headers(accept="application/vnd.github.raw"))
         try:
             with urllib.request.urlopen(raw_request, timeout=30) as response:
-                return response.read().decode("utf-8", errors="replace")
+                content = response.read().decode("utf-8", errors="replace")
+                self._file_cache[path] = content
+                return content
         except (urllib.error.URLError, TimeoutError, UnicodeDecodeError) as error:
             self.last_error = f"raw file fetch failed for {path}: {error}"
 
@@ -113,18 +123,40 @@ class GitHubFileProvider:
                 data = json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
             self.last_error = f"file fetch failed for {path}: {error}"
+            self._file_cache[path] = None
             return None
         if not isinstance(data, dict) or data.get("type") != "file":
+            self._file_cache[path] = None
             return None
         content = str(data.get("content") or "")
         if data.get("encoding") == "base64":
             try:
-                return base64.b64decode(content).decode("utf-8", errors="replace")
+                decoded = base64.b64decode(content).decode("utf-8", errors="replace")
+                self._file_cache[path] = decoded
+                return decoded
             except (ValueError, OSError):
+                self._file_cache[path] = None
                 return None
+        self._file_cache[path] = content
         return content
 
+    def _get_file_from_raw_github(self, path: str) -> str | None:
+        if self.api_base_url != "https://api.github.com":
+            return None
+        safe_path = urllib.parse.quote(path, safe="/")
+        safe_ref = urllib.parse.quote(self.ref, safe="")
+        raw_url = f"https://raw.githubusercontent.com/{self.repository}/{safe_ref}/{safe_path}"
+        request = urllib.request.Request(raw_url, headers=self._headers(accept="text/plain"))
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.read().decode("utf-8", errors="replace")
+        except (urllib.error.URLError, TimeoutError, UnicodeDecodeError) as error:
+            self.last_error = f"raw.githubusercontent fetch failed for {path}: {error}"
+            return None
+
     def list_files(self) -> list[str]:
+        if self._files_cache is not None:
+            return self._files_cache
         tree_sha = self._resolve_tree_sha() or self.ref
         url = f"{self.api_base_url}/repos/{self.repository}/git/trees/{urllib.parse.quote(tree_sha)}?recursive=1"
         request = urllib.request.Request(url, headers=self._headers())
@@ -136,12 +168,14 @@ class GitHubFileProvider:
             return []
         tree = data.get("tree") if isinstance(data, dict) else None
         if not isinstance(tree, list):
+            self._files_cache = []
             return []
-        return [
+        self._files_cache = [
             str(item.get("path"))
             for item in tree
             if isinstance(item, dict) and item.get("type") == "blob" and item.get("path")
         ]
+        return self._files_cache
 
     def _resolve_tree_sha(self) -> str | None:
         if self._tree_sha:

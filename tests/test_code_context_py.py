@@ -253,6 +253,8 @@ class CodeContextPyTests(unittest.TestCase):
                 return Response('{"commit":{"tree":{"sha":"tree456"}}}')
             if "/git/trees/tree456" in request.full_url:
                 return Response('{"tree":[{"path":"src/app.py","type":"blob"}]}')
+            if "raw.githubusercontent.com/owner/private/abc123/src/app.py" in request.full_url:
+                return Response("print('ok')\n")
             if "/contents/src/app.py" in request.full_url:
                 return Response("print('ok')\n")
             raise AssertionError(request.full_url)

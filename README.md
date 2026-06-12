@@ -16,6 +16,8 @@ It is designed for documentation agents, code review agents, changelog generator
 - Searches repository-wide references when the provider can list files.
 - Detects symbols across language families with a generic adapter system.
 - Includes a WordPress-aware adapter for hooks, filters, CPTs, taxonomies, shortcodes, enqueued assets and template parts.
+- Uses `raw.githubusercontent.com` first for private GitHub file content when a token is provided, avoiding slow `contents` API lookups and GitHub content rate-limit failures.
+- Caches GitHub tree listings and fetched files during each extraction, so dependency resolution does not repeat network calls.
 - Produces a full debug JSON report when `debug=True`.
 - Includes the exact compact LLM pack inside the debug JSON.
 - Provides a configurable `to_llm_pack(...)` output that prioritizes the most important context.
